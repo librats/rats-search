@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.3.7](https://github.com/DEgITx/rats-search/compare/v2.3.6...v2.3.7) (2026-11-29)
+
+
+### 📚 Documentation
+
+
+- Update CHANGELOG.md for v2.3.6([826b2bd](https://github.com/DEgITx/rats-search/commit/826b2bd67ca3b98a421aa544210f36466d01282d)) by @github-actions[bot]
+
+
+### 📦 Miscellaneous
+
+
+- **p2p:** Bump librats submodule to 439ef52([4a61023](https://github.com/DEgITx/rats-search/commit/4a61023ec45c4af30636185f44a8d9a698dc8ff7)) by @DEgITx
+
+
+
+
+### 👥 Contributors
+
+
+
+- [@DEgITx](https://github.com/DEgITx) — 1 commit
+
+
+- [@github-actions[bot]](https://github.com/github-actions[bot]) — 1 commit
+
+
 ## [2.3.6](https://github.com/DEgITx/rats-search/compare/v2.3.5...v2.3.6) (2026-11-02)
 
 
