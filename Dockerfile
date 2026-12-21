@@ -9,6 +9,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y \
     build-essential \
+    g++-14 \
     cmake \
     ninja-build \
     git \
@@ -18,6 +19,9 @@ RUN apt-get update && apt-get install -y \
     libgl1-mesa-dev \
     libxkbcommon-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# librats needs GCC 14; Ubuntu 24.04's default is 13.
+ENV CC=gcc-14 CXX=g++-14
 
 WORKDIR /src
 COPY . .

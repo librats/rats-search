@@ -12,7 +12,7 @@
 #undef emit
 #undef slots
 #undef signals
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 #include "librats/bittorrent/client.h"
 #include "librats/bittorrent/torrent.h"
 #include "librats/bittorrent/torrent_creator.h"
@@ -32,7 +32,7 @@
 
 namespace rats::net {
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 namespace {
 namespace bt = librats::bittorrent;
 
@@ -123,7 +123,7 @@ TorrentEngine::TorrentEngine(P2PTransport* transport) : transport_(transport) { 
 
 librats::bittorrent::Client* TorrentEngine::client() const
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     if (!transport_) {
         return nullptr;
     }
@@ -136,7 +136,7 @@ librats::bittorrent::Client* TorrentEngine::client() const
 
 bool TorrentEngine::isReady() const
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     if (!transport_) {
         return false;
     }
@@ -152,7 +152,7 @@ bool TorrentEngine::isReady() const
 
 bool TorrentEngine::addMagnet(const QString& hash, const QString& savePath)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     if (!c) {
         return false;
@@ -170,7 +170,7 @@ bool TorrentEngine::addMagnet(const QString& hash, const QString& savePath)
 
 bool TorrentEngine::addMagnetResumed(const QString& hash, const QString& savePath)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     if (!c) {
         return false;
@@ -189,7 +189,7 @@ bool TorrentEngine::addMagnetResumed(const QString& hash, const QString& savePat
 TorrentMetadata TorrentEngine::readTorrentFile(const QString& torrentFile) const
 {
     TorrentMetadata meta;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     // Pure parse — thread-safe and free of any reactor-owned Torrent object.
     auto info = bt::TorrentInfo::from_file(torrentFile.toStdString());
     if (!info || !info->is_valid()) {
@@ -215,7 +215,7 @@ TorrentMetadata TorrentEngine::readTorrentFile(const QString& torrentFile) const
 
 bool TorrentEngine::addTorrentFile(const QString& torrentFile, const QString& savePath)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     if (!c) {
         return false;
@@ -239,7 +239,7 @@ bool TorrentEngine::addTorrentFile(const QString& torrentFile, const QString& sa
 
 void TorrentEngine::pause(const QString& hash)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     auto ih = toInfoHash(hash);
     if (c && ih) {
@@ -252,7 +252,7 @@ void TorrentEngine::pause(const QString& hash)
 
 void TorrentEngine::resume(const QString& hash)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     auto ih = toInfoHash(hash);
     if (c && ih) {
@@ -265,7 +265,7 @@ void TorrentEngine::resume(const QString& hash)
 
 void TorrentEngine::remove(const QString& hash)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     auto ih = toInfoHash(hash);
     if (c && ih) {
@@ -278,7 +278,7 @@ void TorrentEngine::remove(const QString& hash)
 
 void TorrentEngine::saveResumeData(const QString& hash)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     auto ih = toInfoHash(hash);
     if (c && ih) {
@@ -292,7 +292,7 @@ void TorrentEngine::saveResumeData(const QString& hash)
 TorrentSnapshot TorrentEngine::status(const QString& hash) const
 {
     TorrentSnapshot snap;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     auto ih = toInfoHash(hash);
     if (!c || !ih) {
@@ -329,7 +329,7 @@ SeedResult TorrentEngine::createAndSeed(const QString& path, const QStringList& 
     const QString& saveTorrentFilePath, const CreationProgressCallback& progress)
 {
     SeedResult result;
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     auto* c = client();
     if (!c) {
         qWarning() << "TorrentEngine: BitTorrent client not available";
@@ -385,7 +385,7 @@ SeedResult TorrentEngine::createAndSeed(const QString& path, const QStringList& 
     Q_UNUSED(comment);
     Q_UNUSED(saveTorrentFilePath);
     Q_UNUSED(progress);
-    qWarning() << "TorrentEngine: RATS_SEARCH_FEATURES not enabled";
+    qWarning() << "TorrentEngine: RATS_BITTORRENT not enabled";
 #endif
     return result;
 }
@@ -393,7 +393,7 @@ SeedResult TorrentEngine::createAndSeed(const QString& path, const QStringList& 
 bool TorrentEngine::createTorrentFile(const QString& path, const QString& outputFile, const QStringList& trackers,
     const QString& comment, const CreationProgressCallback& progress)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     bt::TorrentCreator creator;
     for (const QString& tracker : trackers) {
         creator.add_tracker(tracker.toStdString());
@@ -416,14 +416,14 @@ bool TorrentEngine::createTorrentFile(const QString& path, const QString& output
     Q_UNUSED(trackers);
     Q_UNUSED(comment);
     Q_UNUSED(progress);
-    qWarning() << "TorrentEngine: RATS_SEARCH_FEATURES not enabled";
+    qWarning() << "TorrentEngine: RATS_BITTORRENT not enabled";
     return false;
 #endif
 }
 
 bool TorrentEngine::fetchTorrentFile(const QString& hash, TorrentFileCallback callback, int timeoutMs)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     librats::Bittorrent* subsystem = transport_ ? transport_->bittorrent() : nullptr;
     if (!transport_ || !transport_->isBitTorrentEnabled() || !subsystem || !subsystem->is_running()) {
         return false;

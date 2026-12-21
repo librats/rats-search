@@ -68,7 +68,7 @@ Rats Search is built on **[librats](https://github.com/DEgITx/librats)** — a h
 | **NAT Traversal** | STUN/ICE support for connecting through firewalls and NAT |
 | **Noise Protocol Encryption** | End-to-end encryption with Curve25519 + ChaCha20-Poly1305 |
 | **GossipSub Messaging** | Scalable publish-subscribe protocol for P2P communication |
-| **Thread-safe Design** | Modern C++17 concurrency with minimal overhead |
+| **Thread-safe Design** | Modern C++20 concurrency with minimal overhead |
 
 ## Download
 
@@ -85,9 +85,9 @@ Rats Search is built on **[librats](https://github.com/DEgITx/librats)** — a h
 
 ### Requirements
 
-* **CMake** 3.16+
+* **CMake** 3.25+
 * **Qt** 6.9+ (with WebSockets module)
-* **C++17** compatible compiler (MSVC, GCC, or Clang)
+* **C++20** compiler: MSVC 19.44+ (Visual Studio 2022 17.14), GCC 14+, Clang 19+ or Apple Clang 16+ (Xcode 16)
 * **Ninja** (recommended) or Make
 
 ### Build Instructions

@@ -12,7 +12,7 @@
 #undef emit
 #undef slots
 #undef signals
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 #include "librats/bittorrent/torrent_info.h"
 #include "librats/core/address.h"
 #include "librats/dht/dht.h"
@@ -88,7 +88,7 @@ bool Crawler::start()
     qInfo() << "Starting DHT crawler...";
 
     try {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
         // Enable spider mode with an announce callback. The core delivers the
         // info-hash already decoded and the peer as a structured Address, so no
         // string parsing is needed. The callback fires on a librats worker
@@ -136,7 +136,7 @@ void Crawler::stop()
     ignoreTimer_->stop();
     metadataQueueTimer_->stop();
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     librats::Bittorrent* bt = bittorrent();
     if (bt) {
         bt->set_spider_mode(false);
@@ -177,7 +177,7 @@ void Crawler::onSpiderWalk()
         return;
     }
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     // Trigger a spider walk to expand the DHT routing table.
     librats::Bittorrent* bt = bittorrent();
     if (bt) {
@@ -188,7 +188,7 @@ void Crawler::onSpiderWalk()
 
 void Crawler::onIgnoreToggle()
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_DHT_SPIDER
     // Rate limiting: toggle spider ignore mode to throttle incoming DHT requests.
     librats::Bittorrent* bt = bittorrent();
     if (bt && bt->is_spider_mode()) {
@@ -270,7 +270,7 @@ void Crawler::onAnnounce(const std::array<uint8_t, 20>& infoHash, const std::str
 
 void Crawler::fetchMetadata(const MetadataRequest& request)
 {
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     librats::Bittorrent* bt = bittorrent();
     if (!bt) {
         return;

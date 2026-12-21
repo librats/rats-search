@@ -27,7 +27,7 @@
 // subsystem, whose headers expose an EventBus emit() that collides with Qt's
 // `emit` keyword macro. Neutralise the macros across the librats includes, then
 // restore them so the router's own `emit event(...)` keeps compiling.
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
 #pragma push_macro("emit")
 #pragma push_macro("slots")
 #pragma push_macro("signals")
@@ -123,7 +123,7 @@ void dhtLookup(ApiRouter* ctx, app::Application* app, const QString& hash, bool 
             respond(Result::failure("Torrent not found"));
     };
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
     net::P2PTransport* transport = app->transport();
     librats::Bittorrent* bt = transport ? transport->bittorrent() : nullptr;
     if (!transport || !transport->isBitTorrentEnabled() || !bt || !bt->is_running()) {

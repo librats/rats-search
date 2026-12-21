@@ -1,12 +1,12 @@
 #include "net/swarm_scraper.h"
 
 #include <QDebug>
-#include <QMutex>
-#include <QStringList>
 
-#include <atomic>
-#include <functional>
+#include <chrono>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 // librats' BitTorrent headers use `emit`/`slots`/`signals` as ordinary
 // identifiers, which collide with Qt's keyword macros — neutralise them across
@@ -19,6 +19,11 @@
 #undef signals
 #include "librats/bittorrent/tracker.h"
 #include "librats/bittorrent/types.h"
+
+#include <degitx/async/loop_thread.hpp>
+#include <degitx/async/task.hpp>
+#include <degitx/async/task_scope.hpp>
+#include <degitx/async/thread_pool.hpp>
 #pragma pop_macro("signals")
 #pragma pop_macro("slots")
 #pragma pop_macro("emit")
@@ -27,6 +32,7 @@ namespace rats::net {
 
 namespace {
 namespace bt = librats::bittorrent;
+namespace async = degitx::async;
 
 // Port announced to trackers. We never accept connections here, so any valid
 // BitTorrent port works — trackers only echo it back in their swarm accounting.
@@ -34,70 +40,118 @@ constexpr int kAnnouncePort = 6881;
 
 // A small set of well-known public trackers, used when a caller supplies none.
 // The librats core no longer bundles a default list, so we keep one here.
-const QStringList kDefaultTrackers = {
-    QStringLiteral("udp://tracker.opentrackr.org:1337/announce"),
-    QStringLiteral("udp://open.tracker.cl:1337/announce"),
-    QStringLiteral("udp://tracker.openbittorrent.com:6969/announce"),
-    QStringLiteral("udp://exodus.desync.com:6969/announce"),
-    QStringLiteral("udp://tracker.torrent.eu.org:451/announce"),
-    QStringLiteral("udp://open.demonii.com:1337/announce"),
-    QStringLiteral("udp://explodie.org:6969/announce"),
-    QStringLiteral("udp://tracker.evergarden.uk:1914/announce"),
-    QStringLiteral("udp://tracker.moeking.me:6969/announce"),
+const std::vector<std::string> kDefaultTrackers = {
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.evergarden.uk:1914/announce",
+    "udp://tracker.moeking.me:6969/announce",
 };
 
-// Outcome of a single tracker announce.
-struct AnnounceResult {
+// One hash being asked of every tracker at once. The answers merge into the best of
+// them, and the announce that drops `remaining` to zero reports it. Only the loop's
+// thread touches this once the announces have started.
+struct Scrape {
+    QString infoHash;
+    bt::TrackerRequest request;
+    std::size_t remaining = 0;
+    bool success = false;
     int seeders = 0;
     int leechers = 0;
-    int completed = 0;
-    bool success = false;
-    QString error;
 };
-
-// Shared state for one hash's parallel tracker announces. Each tracker runs as
-// its own pool task; they merge into `best` under `mutex` and the task that
-// drops `remaining` to zero reports the aggregate back on the object thread.
-struct ScrapeState {
-    QMutex mutex;
-    AnnounceResult best;
-    std::atomic<int> remaining { 0 };
-};
-
-// Announce to a single tracker to read the torrent's seeder/leecher counts. An
-// announce with numwant=0 doubles as a scrape: the tracker still reports the
-// swarm counts (BEP 3 complete/incomplete, BEP 15 seeders/leechers).
-AnnounceResult announceOne(
-    const std::string& url, const std::string& hashHex, int timeoutMs, const std::function<bool()>& cancelled)
-{
-    AnnounceResult result;
-
-    auto infoHash = bt::info_hash_from_hex(hashHex);
-    if (!infoHash) {
-        result.error = QStringLiteral("Invalid hash");
-        return result;
-    }
-
-    bt::TrackerRequest req;
-    req.info_hash = *infoHash;
-    req.peer_id = bt::generate_peer_id();
-    req.port = kAnnouncePort;
-    req.event = bt::TrackerEvent::None;
-    req.left = 0;
-    req.numwant = 0; // counts only, no peer list
-
-    bt::TrackerResponse resp = bt::announce_to_tracker(url, req, timeoutMs, cancelled);
-    if (resp.success) {
-        result.success = true;
-        result.seeders = static_cast<int>(resp.complete);
-        result.leechers = static_cast<int>(resp.incomplete);
-        result.completed = 0; // not reported by an announce
-    } else {
-        result.error = QString::fromStdString(resp.failure_reason);
-    }
-    return result;
-}
 } // namespace
+
+// The declaration order is the teardown order in reverse: the tasks go first, and the
+// loop last, since a name lookup that is under way still posts its answer to it.
+struct SwarmScraper::Announcer {
+    Announcer(SwarmScraper* scraper, std::unique_ptr<async::LoopThread> loopThread,
+        std::unique_ptr<async::ThreadPool> lookupPool)
+        : owner(scraper)
+        , thread(std::move(loopThread))
+        , lookups(std::move(lookupPool))
+        , trackers(thread->loop(), *lookups, std::chrono::milliseconds(kTimeoutMs))
+        , tasks(thread->loop())
+    {
+    }
+
+    ~Announcer()
+    {
+        // With its thread joined the loop is ours: cancel what is left and run it to its end.
+        static_cast<void>(thread->stop());
+        tasks.request_stop();
+        while (tasks.size() > 0) {
+            static_cast<void>(thread->loop().run_once());
+        }
+    }
+
+    static std::unique_ptr<Announcer> create(SwarmScraper* scraper)
+    {
+        auto thread = async::LoopThread::create({ .name = "swarm-scraper" });
+        if (!thread) {
+            qWarning() << "SwarmScraper: no event loop:" << QString::fromStdString(thread.error().message());
+            return nullptr;
+        }
+        auto lookups = async::ThreadPool::create({ .workers = kLookupThreads, .name = "swarm-dns" });
+        if (!lookups) {
+            qWarning() << "SwarmScraper: no lookup threads:" << QString::fromStdString(lookups.error().message());
+            return nullptr;
+        }
+        auto announcer = std::make_unique<Announcer>(scraper, std::move(*thread), std::move(*lookups));
+        if (const auto started = announcer->thread->start(); !started) {
+            qWarning() << "SwarmScraper: no loop thread:" << QString::fromStdString(started.error().message());
+            return nullptr;
+        }
+        return announcer;
+    }
+
+    // Any thread.
+    void start(std::shared_ptr<Scrape> scrape)
+    {
+        thread->loop().post([this, scrape = std::move(scrape)]() {
+            for (const std::string& url : kDefaultTrackers) {
+                tasks.spawn(announce(url, scrape));
+            }
+        });
+    }
+
+    // Announce to a single tracker to read the torrent's seeder/leecher counts. An
+    // announce with numwant=0 doubles as a scrape: the tracker still reports the
+    // swarm counts (BEP 3 complete/incomplete, BEP 15 seeders/leechers).
+    async::Task<void> announce(std::string url, std::shared_ptr<Scrape> scrape)
+    {
+        const auto answer = co_await trackers.ask(std::move(url), scrape->request);
+        if (answer) {
+            const int seeders = static_cast<int>(answer->complete);
+            if (!scrape->success || seeders > scrape->seeders) {
+                scrape->success = true;
+                scrape->seeders = seeders;
+                scrape->leechers = static_cast<int>(answer->incomplete);
+            }
+        }
+
+        // Last tracker for this hash done → report back on the scraper's thread.
+        if (--scrape->remaining == 0) {
+            QMetaObject::invokeMethod(
+                owner,
+                [scraper = owner, infoHash = scrape->infoHash, success = scrape->success, seeders = scrape->seeders,
+                    leechers = scrape->leechers]() {
+                    // Completed downloads are not reported by an announce.
+                    scraper->onScrapeFinished(infoHash, success, seeders, leechers, 0);
+                },
+                Qt::QueuedConnection);
+        }
+    }
+
+    SwarmScraper* owner;
+    std::unique_ptr<async::LoopThread> thread;
+    std::unique_ptr<async::ThreadPool> lookups;
+    bt::Trackers trackers;
+    async::TaskScope tasks;
+};
 
 // ============================================================================
 // Constructor / Destructor
@@ -106,10 +160,6 @@ AnnounceResult announceOne(
 SwarmScraper::SwarmScraper(QObject* parent)
     : QObject(parent), queue_({ kMaxConcurrent, kInteractiveSlots, kMaxQueued, kCooldownSecs, kRetrySecs })
 {
-    // Sized to run a hash's trackers concurrently (plus some cross-hash overlap).
-    // The tasks are blocking UDP announces (I/O-bound, not CPU-bound), so a cap
-    // above the core count is fine; it just bounds how many sockets wait at once.
-    threadPool_.setMaxThreadCount(kMaxPoolThreads);
 }
 
 SwarmScraper::~SwarmScraper()
@@ -119,14 +169,9 @@ SwarmScraper::~SwarmScraper()
 
 void SwarmScraper::stop()
 {
-    stopping_.store(true);
+    stopping_ = true;
     queue_.clear();
-    // Drop tasks that have not started yet, then wait for the running announces to
-    // finish. In-flight tasks check stopping_ before each announce, so they bail
-    // after at most the announce already in progress rather than walking every
-    // remaining tracker. Waiting here guarantees no pool task outlives `this`.
-    threadPool_.clear();
-    threadPool_.waitForDone();
+    announcer_.reset();
 }
 
 // ============================================================================
@@ -135,7 +180,7 @@ void SwarmScraper::stop()
 
 bool SwarmScraper::requestScrape(const QString& infoHash, ScrapePriority priority)
 {
-    if (stopping_.load()) {
+    if (stopping_) {
         return false; // shutting down — accept no new work
     }
 
@@ -163,52 +208,29 @@ bool SwarmScraper::requestScrape(const QString& infoHash, ScrapePriority priorit
 
 void SwarmScraper::startScrape(const QString& infoHash)
 {
-    const std::string hashStd = infoHash.toStdString();
-    const int timeout = kTimeoutMs;
-
-    // A hash's trackers announce in parallel (each its own pool task) rather than
-    // walking them one-by-one: different trackers see different swarm slices, and
-    // parallelising caps a hash's latency at ~one announce round instead of
-    // trackers × timeout. They merge into a shared best-result; the last one to
-    // finish reports back on this object's thread and frees the hash's slot.
-    auto state = std::make_shared<ScrapeState>();
-    state->remaining.store(static_cast<int>(kDefaultTrackers.size()));
-
-    for (const QString& trackerUrl : kDefaultTrackers) {
-        const std::string url = trackerUrl.toStdString();
-        threadPool_.start([this, infoHash, state, url, hashStd, timeout]() {
-            // Skip the (blocking) announce entirely once shutdown starts, so a
-            // stop() drains the pool promptly instead of firing every tracker.
-            // The cancel predicate also aborts an announce already in progress
-            // within ~one poll slice, so waitForDone() in stop() returns fast.
-            if (!stopping_.load()) {
-                AnnounceResult one = announceOne(url, hashStd, timeout, [this] { return stopping_.load(); });
-                if (one.success) {
-                    QMutexLocker locker(&state->mutex);
-                    if (!state->best.success || one.seeders > state->best.seeders) {
-                        state->best = one;
-                    }
-                }
-            }
-
-            // Last tracker for this hash done → aggregate and report back.
-            if (state->remaining.fetch_sub(1, std::memory_order_acq_rel) != 1) {
-                return;
-            }
-
-            AnnounceResult best;
-            {
-                QMutexLocker locker(&state->mutex);
-                best = state->best;
-            }
-            QMetaObject::invokeMethod(
-                this,
-                [this, infoHash, best]() {
-                    onScrapeFinished(infoHash, best.success, best.seeders, best.leechers, best.completed);
-                },
-                Qt::QueuedConnection);
-        });
+    if (!announcer_) {
+        announcer_ = Announcer::create(this);
     }
+    const auto hash = bt::info_hash_from_hex(infoHash.toStdString());
+    if (!announcer_ || !hash) {
+        // Queued like any other outcome: finishing a hash may start the next one.
+        QMetaObject::invokeMethod(
+            this, [this, infoHash]() { onScrapeFinished(infoHash, false, 0, 0, 0); }, Qt::QueuedConnection);
+        return;
+    }
+
+    // Different trackers see different swarm slices, so all are asked at once and the
+    // best answer wins; a hash takes about one announce round however many there are.
+    auto scrape = std::make_shared<Scrape>();
+    scrape->infoHash = infoHash;
+    scrape->remaining = kDefaultTrackers.size();
+    scrape->request.info_hash = *hash;
+    scrape->request.peer_id = bt::generate_peer_id();
+    scrape->request.port = kAnnouncePort;
+    scrape->request.event = bt::TrackerEvent::None;
+    scrape->request.left = 0;
+    scrape->request.numwant = 0; // counts only, no peer list
+    announcer_->start(std::move(scrape));
 }
 
 void SwarmScraper::onScrapeFinished(const QString& infoHash, bool success, int seeders, int leechers, int completed)
@@ -219,7 +241,7 @@ void SwarmScraper::onScrapeFinished(const QString& infoHash, bool success, int s
         emit scraped(infoHash, seeders, leechers, completed);
     }
 
-    if (!stopping_.load()) {
+    if (!stopping_) {
         for (const QString& hash : next) {
             startScrape(hash);
         }

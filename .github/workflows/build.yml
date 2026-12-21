@@ -521,7 +521,7 @@ jobs:
           retention-days: 30
 
   build-linux:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04 # librats needs GCC 14, which 22.04 does not package
     name: Linux x64
     permissions:
       actions: write
@@ -538,6 +538,7 @@ jobs:
           sudo apt update
           sudo apt install -y \
             build-essential \
+            g++-14 \
             ninja-build \
             libgl1-mesa-dev \
             libxkbcommon-dev \
@@ -545,8 +546,11 @@ jobs:
             libxcb-xinerama0-dev \
             libxcb-cursor-dev \
             libxcb-cursor0 \
-            libfuse2 \
+            libfuse2t64 \
             unzip
+          # Ubuntu 24.04's default g++ is 13.
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4

@@ -22,8 +22,10 @@
 #include "librats/subsystems/port_mapping_service.h"
 #include "librats/subsystems/reconnection.h"
 #include "librats/subsystems/relay.h"
-#include "librats/util/json.h"
-#ifdef RATS_SEARCH_FEATURES
+#include <degitx/json/parse.hpp>
+#include <degitx/json/value.hpp>
+#include <degitx/json/writer.hpp>
+#ifdef RATS_BITTORRENT
 #include "librats/subsystems/bittorrent.h"
 #endif
 #ifdef RATS_STORAGE
@@ -38,31 +40,42 @@
 #include <QJsonDocument>
 #include <QTimer>
 
+#include <string_view>
+
 namespace rats::net {
 
 namespace {
 
-// Helper: Convert librats::Json to QJsonObject (via compact text round-trip).
-QJsonObject libratsJsonToQt(const librats::Json& j)
+// Helper: a librats Status as the bool this class answers with, logging why it is false.
+bool succeeded(const char* what, const librats::Status& status)
+{
+    if (!status) {
+        qWarning() << "P2P transport: cannot" << what << "-" << QString::fromStdString(status.error().message());
+    }
+    return static_cast<bool>(status);
+}
+
+// Helper: Convert a librats message to QJsonObject (via compact text round-trip).
+QJsonObject libratsJsonToQt(const degitx::json::Value& j)
 {
     if (!j.is_object()) {
         return QJsonObject();
     }
-    const std::string s = j.dump();
+    const std::string s = degitx::json::write(j);
     QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(s));
     return doc.object();
 }
 
-// Helper: Convert QJsonObject to librats::Json (via compact text round-trip).
-librats::Json qtToLibratsJson(const QJsonObject& obj)
+// Helper: Convert QJsonObject to a librats message (via compact text round-trip).
+degitx::json::Value qtToLibratsJson(const QJsonObject& obj)
 {
     const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    librats::Json j = librats::Json::parse(std::string(bytes.constData(), static_cast<size_t>(bytes.size())), nullptr,
-        /*allow_exceptions=*/false);
-    if (j.is_discarded()) {
-        return librats::Json::object();
+    auto j = degitx::json::parse(std::string_view(bytes.constData(), static_cast<size_t>(bytes.size())));
+    if (!j) {
+        qWarning() << "P2P message is not valid JSON, sending it empty:" << QString::fromStdString(j.error().message());
+        return degitx::json::object();
     }
-    return j;
+    return std::move(*j);
 }
 
 } // namespace
@@ -162,7 +175,7 @@ void P2PTransport::Private::setupFileTransferCallbacks()
         // A directory offer is never something this app asked for; refuse it here
         // rather than letting a listener forget to.
         if (offer.is_directory) {
-            fileTransfer->reject(offer.from, offer.id);
+            static_cast<void>(fileTransfer->reject(offer.from, offer.id));
             return;
         }
         QMetaObject::invokeMethod(
@@ -204,7 +217,7 @@ void P2PTransport::Private::registerDispatcher(const QString& type)
     }
     registeredDispatchers.insert(type);
 
-    messages->on(type.toStdString(), [this, type](const librats::PeerId& from, const librats::Json& data) {
+    messages->on(type.toStdString(), [this, type](const librats::PeerId& from, const degitx::json::Value& data) {
         QString peerId = QString::fromStdString(from.to_hex());
         QJsonObject jsonData = libratsJsonToQt(data);
         dispatchMessage(peerId, type, jsonData);
@@ -417,7 +430,7 @@ bool P2PTransport::start()
         }
 #endif
 
-#ifdef RATS_SEARCH_FEATURES
+#ifdef RATS_BITTORRENT
         // BitTorrent (downloads + DHT spider). Attached after DhtDiscovery so it
         // borrows the same Kademlia swarm. Always available.
         {
@@ -430,8 +443,8 @@ bool P2PTransport::start()
 #endif
 
         // --- Bring the node (and all subsystems) up -----------------------
-        if (!d_->node->start()) {
-            qWarning() << "Failed to start librats node";
+        if (const librats::Status status = d_->node->start(); !status) {
+            qWarning() << "Failed to start librats node:" << QString::fromStdString(status.error().message());
             d_->node.reset();
             d_->dht = nullptr;
             d_->mdns = nullptr;
@@ -604,8 +617,7 @@ bool P2PTransport::sendMessage(const QString& peerId, const QString& type, const
         return false;
     }
 
-    librats::Json jsonData = qtToLibratsJson(data);
-    d_->messages->send(*id, type.toStdString(), jsonData);
+    d_->messages->send(*id, type.toStdString(), qtToLibratsJson(data));
     return true;
 }
 
@@ -616,8 +628,7 @@ int P2PTransport::broadcastMessage(const QString& type, const QJsonObject& data)
         return 0;
     }
 
-    librats::Json jsonData = qtToLibratsJson(data);
-    d_->messages->send(type.toStdString(), jsonData);
+    d_->messages->broadcast(type.toStdString(), qtToLibratsJson(data));
     return peerCount(); // Approximate count
 }
 
@@ -658,7 +669,12 @@ quint64 P2PTransport::sendFile(const QString& peerId, const QString& path)
         qWarning() << "Cannot send file: invalid peer id" << peerId.left(8);
         return 0;
     }
-    return d_->fileTransfer->send_file(*id, path.toStdString());
+    const librats::Result<std::uint64_t> transferId = d_->fileTransfer->send_file(*id, path.toStdString());
+    if (!transferId) {
+        qWarning() << "Cannot send file:" << QString::fromStdString(transferId.error().message());
+        return 0;
+    }
+    return *transferId;
 }
 
 bool P2PTransport::acceptFile(const QString& peerId, quint64 transferId, const QString& destPath)
@@ -670,8 +686,7 @@ bool P2PTransport::acceptFile(const QString& peerId, quint64 transferId, const Q
     if (!id) {
         return false;
     }
-    d_->fileTransfer->accept(*id, transferId, destPath.toStdString());
-    return true;
+    return succeeded("accept file", d_->fileTransfer->accept(*id, transferId, destPath.toStdString()));
 }
 
 bool P2PTransport::acceptFileResume(
@@ -684,7 +699,8 @@ bool P2PTransport::acceptFileResume(
     if (!id) {
         return false;
     }
-    return d_->fileTransfer->accept_resume(*id, transferId, destPath.toStdString(), partialPath.toStdString());
+    return succeeded("resume file",
+        d_->fileTransfer->accept_resume(*id, transferId, destPath.toStdString(), partialPath.toStdString()));
 }
 
 bool P2PTransport::rejectFile(const QString& peerId, quint64 transferId)
@@ -696,8 +712,7 @@ bool P2PTransport::rejectFile(const QString& peerId, quint64 transferId)
     if (!id) {
         return false;
     }
-    d_->fileTransfer->reject(*id, transferId);
-    return true;
+    return succeeded("reject file", d_->fileTransfer->reject(*id, transferId));
 }
 
 bool P2PTransport::cancelFile(const QString& peerId, quint64 transferId)
@@ -709,7 +724,8 @@ bool P2PTransport::cancelFile(const QString& peerId, quint64 transferId)
     if (!id) {
         return false;
     }
-    return d_->fileTransfer->cancel(*id, transferId);
+    // Not worth a warning when it fails: the transfer may just have ended by itself.
+    return static_cast<bool>(d_->fileTransfer->cancel(*id, transferId));
 }
 
 // =========================================================================

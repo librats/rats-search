@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.25)
 
 # Get version from git
 find_package(Git QUIET)
@@ -60,7 +60,7 @@ set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION
 
 project(rats-search VERSION ${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH} LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Set Qt6 as required
@@ -142,8 +142,15 @@ else()
         set(RATS_BUILD_CLIENT OFF CACHE BOOL "" FORCE)
         set(RATS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         set(RATS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(RATS_SEARCH_FEATURES ON CACHE BOOL "" FORCE)
+        # librats 4 split RATS_SEARCH_FEATURES in two and refuses to configure while the
+        # old name is still ON, which it is in the cache of any earlier build directory.
+        unset(RATS_SEARCH_FEATURES CACHE)
+        set(RATS_BITTORRENT ON CACHE BOOL "" FORCE)
+        set(RATS_DHT_SPIDER ON CACHE BOOL "" FORCE)
         set(RATS_STORAGE ON CACHE BOOL "" FORCE)
+        # Linked in statically: installing its headers and archives along with the app is
+        # no use, and would build the parts of libdegitx nothing here links.
+        set(RATS_INSTALL OFF CACHE BOOL "" FORCE)
         # Forward sanitizer options to librats
         set(RATS_ENABLE_ASAN ${RATS_ENABLE_ASAN} CACHE BOOL "" FORCE)
         set(RATS_ENABLE_TSAN ${RATS_ENABLE_TSAN} CACHE BOOL "" FORCE)

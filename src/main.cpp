@@ -18,7 +18,6 @@
 #include "bootstrap/single_instance.h"
 #include "bootstrap/startupinfo.h"
 #include "common/logging.h"
-#include "librats/util/logger.h"
 #include "mainwindow.h"
 #include "migrationprogresswindow.h"
 #include "services/migration_service.h"
@@ -63,26 +62,27 @@ static void attachConsoleOnWindows()
 }
 #endif
 
-// Route Qt logging through the librats logger (single log file/sink).
+// Route Qt logging into the log librats writes to (single log file/sink).
 static void customMessageHandler(QtMsgType type, const QMessageLogContext&, const QString& msg)
 {
-    const std::string message = msg.toLocal8Bit().constData();
-    auto& logger = librats::Logger::getInstance();
+    using rats::common::LogLevel;
+    using rats::common::writeLog;
+    const std::string message = msg.toStdString(); // UTF-8, as the log takes it
     switch (type) {
     case QtDebugMsg:
-        logger.log(librats::LogLevel::DEBUG, "RatsSearch", message);
+        writeLog(LogLevel::Debug, message);
         break;
     case QtInfoMsg:
-        logger.log(librats::LogLevel::INFO, "RatsSearch", message);
+        writeLog(LogLevel::Info, message);
         break;
     case QtWarningMsg:
-        logger.log(librats::LogLevel::WARN, "RatsSearch", message);
+        writeLog(LogLevel::Warning, message);
         break;
     case QtCriticalMsg:
-        logger.log(librats::LogLevel::ERROR, "RatsSearch", message);
+        writeLog(LogLevel::Error, message);
         break;
     case QtFatalMsg:
-        logger.log(librats::LogLevel::ERROR, "RatsSearch", "[FATAL] " + message);
+        writeLog(LogLevel::Error, "[FATAL] " + message);
         abort();
     }
 }
@@ -148,19 +148,16 @@ static QString resolveDataDirectory(QCommandLineParser& parser, const QCommandLi
 
 static void configureLogging(const QString& dataDir)
 {
-    auto& logger = librats::Logger::getInstance();
     const QString logFilePath = dataDir + QStringLiteral("/rats-search.log");
-    logger.set_log_file_path(logFilePath.toStdString());
     // Bounded from the first line on: config lives inside the data directory and
     // is not loaded yet, so start on the default budget. Application::applyConfig()
     // re-applies the stored logMaxSizeMb moments later, and on every later change.
     rats::common::applyLogSizeBudget(rats::common::kDefaultLogMaxSizeMb);
-    logger.set_rotate_on_startup(true); // must precede set_file_logging_enabled()
-    logger.set_file_logging_enabled(true);
+    rats::common::openLogFile(logFilePath.toStdString());
 #ifdef NDEBUG
-    logger.set_log_level(librats::LogLevel::INFO);
+    rats::common::setLogLevel(rats::common::LogLevel::Info);
 #else
-    logger.set_log_level(librats::LogLevel::DEBUG);
+    rats::common::setLogLevel(rats::common::LogLevel::Debug);
 #endif
     qInfo() << "Log file:" << logFilePath;
     logStartupInfo(dataDir);
@@ -237,6 +234,7 @@ int main(int argc, char* argv[])
 #if defined(_WIN32) && !defined(NDEBUG)
     attachConsoleOnWindows();
 #endif
+    rats::common::installConsoleLog();
     qInstallMessageHandler(customMessageHandler);
 
     // QApplication vs QCoreApplication must be chosen before construction, so we

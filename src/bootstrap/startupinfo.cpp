@@ -1,9 +1,7 @@
 #include "startupinfo.h"
-#pragma push_macro("emit")
-#undef emit
-#include "librats/util/os.h"
-#pragma pop_macro("emit")
 #include "version.h"
+
+#include <degitx/sys/cpu.hpp>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -11,6 +9,54 @@
 #include <QFileInfo>
 #include <QStorageInfo>
 #include <QSysInfo>
+
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#else
+#include <sys/sysinfo.h>
+#endif
+
+// Physical memory in bytes; 0 where the system does not say.
+struct MemoryInfo {
+    quint64 total = 0;
+    quint64 available = 0;
+};
+
+static MemoryInfo memoryInfo()
+{
+    MemoryInfo info;
+#ifdef _WIN32
+    MEMORYSTATUSEX status {};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) {
+        info.total = status.ullTotalPhys;
+        info.available = status.ullAvailPhys;
+    }
+#elif defined(__APPLE__)
+    uint64_t total = 0;
+    size_t size = sizeof(total);
+    if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) == 0)
+        info.total = total;
+
+    vm_size_t pageSize = 0;
+    vm_statistics64_data_t stats {};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS
+        && host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&stats), &count)
+            == KERN_SUCCESS)
+        info.available = static_cast<quint64>(stats.free_count) * pageSize;
+#else
+    struct sysinfo status {};
+    if (sysinfo(&status) == 0) {
+        info.total = static_cast<quint64>(status.totalram) * status.mem_unit;
+        info.available = static_cast<quint64>(status.freeram + status.bufferram) * status.mem_unit;
+    }
+#endif
+    return info;
+}
 
 // Helper: human-readable size
 static QString humanSize(qint64 bytes)
@@ -59,16 +105,17 @@ void logStartupInfo(const QString& dataDirectory)
     qInfo() << "[App] Executable:" << QCoreApplication::applicationFilePath();
     qInfo() << "[App] PID:" << QCoreApplication::applicationPid();
 
-    // ---- System info via librats ----
-    auto sysInfo = librats::get_system_info();
+    // ---- System info ----
+    const degitx::sys::CpuInfo& cpu = degitx::sys::cpu_info();
+    const MemoryInfo memory = memoryInfo();
 
-    qInfo() << "[System] OS:" << QString::fromStdString(sysInfo.os_name) << QString::fromStdString(sysInfo.os_version);
-    qInfo() << "[System] Architecture:" << QString::fromStdString(sysInfo.architecture);
-    qInfo() << "[System] Hostname:" << QString::fromStdString(sysInfo.hostname);
-    qInfo() << "[System] CPU:" << QString::fromStdString(sysInfo.cpu_model) << "| Cores:" << sysInfo.cpu_cores
-            << "| Logical:" << sysInfo.cpu_logical_cores;
-    qInfo() << "[System] Memory: total" << sysInfo.total_memory_mb << "MB"
-            << "| available" << sysInfo.available_memory_mb << "MB";
+    qInfo() << "[System] OS:" << QSysInfo::prettyProductName() << QSysInfo::kernelVersion();
+    qInfo() << "[System] Architecture:" << QSysInfo::currentCpuArchitecture();
+    qInfo() << "[System] Hostname:" << QSysInfo::machineHostName();
+    qInfo() << "[System] CPU:" << QString::fromStdString(cpu.brand) << "| Cores:" << cpu.physical_cores
+            << "| Logical:" << cpu.logical_cpus;
+    qInfo() << "[System] Memory: total" << memory.total / (1024 * 1024) << "MB"
+            << "| available" << memory.available / (1024 * 1024) << "MB";
 
     // ---- Data directory info ----
     qInfo() << "[Data] Directory:" << dataDirectory;

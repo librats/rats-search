@@ -8,14 +8,22 @@
 #include <QJsonDocument>
 #include <QUuid>
 
-// Include librats headers. Neutralise Qt's `emit` macro across them (librats'
-// EventBus::emit collides with the Qt keyword macro).
+// Include librats headers. Neutralise Qt's keyword macros across them (librats'
+// EventBus::emit collides with `emit`, and the others are ordinary identifiers).
 #pragma push_macro("emit")
+#pragma push_macro("slots")
+#pragma push_macro("signals")
 #undef emit
+#undef slots
+#undef signals
 #ifdef RATS_STORAGE
 #include "librats/storage/storage.h"
-#include "librats/util/json.h"
+#include <degitx/json/parse.hpp>
+#include <degitx/json/value.hpp>
+#include <degitx/json/writer.hpp>
 #endif
+#pragma pop_macro("signals")
+#pragma pop_macro("slots")
 #pragma pop_macro("emit")
 
 namespace rats::service {
@@ -71,38 +79,37 @@ bool P2PStore::put(const QString& key, const QJsonObject& obj)
 
     auto* storage = transport_->storage();
 
-    // Convert to librats::Json
+    // Convert to a librats JSON value
     QJsonDocument doc(obj);
-    std::string jsonStr = doc.toJson(QJsonDocument::Compact).toStdString();
+    const std::string jsonStr = doc.toJson(QJsonDocument::Compact).toStdString();
 
-    try {
-        librats::Json data = librats::Json::parse(jsonStr);
-
-        // Add metadata
-        data["_key"] = key.toStdString();
-        data["_peerId"] = ourPeerId().toStdString();
-        data["_timestamp"] = static_cast<int64_t>(QDateTime::currentMSecsSinceEpoch());
-
-        bool result = storage->put_json(key.toStdString(), data);
-
-        if (result) {
-            qDebug() << "[P2PStore] Stored record with key:" << key;
-
-            StoredRecord record;
-            record.key = key;
-            record.type = obj["type"].toString();
-            record.data = obj;
-            record.peerId = ourPeerId();
-            record.timestamp = QDateTime::currentMSecsSinceEpoch();
-
-            emit recordStored(record, false);
-        }
-
-        return result;
-    } catch (const std::exception& e) {
-        qWarning() << "[P2PStore] Failed to parse JSON:" << e.what();
+    auto data = degitx::json::parse(jsonStr);
+    if (!data) {
+        qWarning() << "[P2PStore] Failed to parse JSON:" << QString::fromStdString(data.error().message());
         return false;
     }
+
+    // Add metadata
+    (*data)["_key"] = key.toStdString();
+    (*data)["_peerId"] = ourPeerId().toStdString();
+    (*data)["_timestamp"] = static_cast<int64_t>(QDateTime::currentMSecsSinceEpoch());
+
+    if (const librats::Status stored = storage->put_json(key.toStdString(), *data); !stored) {
+        qWarning() << "[P2PStore] Failed to store" << key << ":" << QString::fromStdString(stored.error().message());
+        return false;
+    }
+
+    qDebug() << "[P2PStore] Stored record with key:" << key;
+
+    StoredRecord record;
+    record.key = key;
+    record.type = obj["type"].toString();
+    record.data = obj;
+    record.peerId = ourPeerId();
+    record.timestamp = QDateTime::currentMSecsSinceEpoch();
+
+    emit recordStored(record, false);
+    return true;
 #else
     Q_UNUSED(key);
     Q_UNUSED(obj);
@@ -126,25 +133,29 @@ QList<StoredRecord> P2PStore::find(const QString& indexPrefix) const
     std::vector<std::string> keys = storage->keys_with_prefix(indexPrefix.toStdString());
 
     for (const auto& key : keys) {
-        auto jsonOpt = storage->get_json(key);
-        if (jsonOpt) {
-            try {
-                StoredRecord record;
-                record.key = QString::fromStdString(key);
-                record.type = QString::fromStdString((*jsonOpt)["type"].get<std::string>());
-                record.peerId = QString::fromStdString((*jsonOpt).value("_peerId", ""));
-                record.timestamp = (*jsonOpt).value("_timestamp", 0LL);
-
-                // Convert librats::Json to QJsonObject
-                std::string jsonStr = jsonOpt->dump();
-                QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(jsonStr));
-                record.data = doc.object();
-
-                results.append(record);
-            } catch (const std::exception& e) {
-                qWarning() << "[P2PStore] Failed to parse record:" << e.what();
-            }
+        const std::optional<degitx::json::Value> json = storage->get_json(key);
+        if (!json) {
+            continue;
         }
+
+        // Records come from any peer, so one without a type is skipped, not trusted.
+        const std::optional<std::string> type = json->get("type").get<std::string>();
+        if (!type) {
+            qWarning() << "[P2PStore] Skipping a record without a type:" << QString::fromStdString(key);
+            continue;
+        }
+
+        StoredRecord record;
+        record.key = QString::fromStdString(key);
+        record.type = QString::fromStdString(*type);
+        record.peerId = QString::fromStdString(std::string(json->value("_peerId", "")));
+        record.timestamp = json->value("_timestamp", qint64 { 0 });
+
+        // Convert to QJsonObject
+        const std::string jsonStr = degitx::json::write(*json);
+        record.data = QJsonDocument::fromJson(QByteArray::fromStdString(jsonStr)).object();
+
+        results.append(record);
     }
 #else
     Q_UNUSED(indexPrefix);
@@ -186,23 +197,22 @@ void P2PStore::setupStorageCallbacks()
             return;
         }
 
-        try {
-            std::string jsonStr(event.new_data.begin(), event.new_data.end());
-            librats::Json data = librats::Json::parse(jsonStr);
-
-            StoredRecord record;
-            record.key = QString::fromStdString(event.key);
-            record.type = QString::fromStdString(data.value("type", ""));
-            record.peerId = QString::fromStdString(event.origin_peer_id);
-            record.timestamp = static_cast<qint64>(event.timestamp_ms);
-
-            QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(jsonStr));
-            record.data = doc.object();
-
-            emit recordStored(record, true);
-        } catch (const std::exception& e) {
-            qWarning() << "[P2PStore] Failed to process storage change:" << e.what();
+        const std::string jsonStr(event.new_data.begin(), event.new_data.end());
+        const auto data = degitx::json::parse(jsonStr);
+        if (!data) {
+            qWarning() << "[P2PStore] Failed to process storage change:"
+                       << QString::fromStdString(data.error().message());
+            return;
         }
+
+        StoredRecord record;
+        record.key = QString::fromStdString(event.key);
+        record.type = QString::fromStdString(std::string(data->value("type", "")));
+        record.peerId = QString::fromStdString(event.origin_peer_id);
+        record.timestamp = static_cast<qint64>(event.timestamp_ms);
+        record.data = QJsonDocument::fromJson(QByteArray::fromStdString(jsonStr)).object();
+
+        emit recordStored(record, true);
     });
 
     storage->set_sync_complete_callback([](bool success, const std::string& error) {

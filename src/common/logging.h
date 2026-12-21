@@ -1,8 +1,31 @@
 #ifndef RATS_COMMON_LOGGING_H
 #define RATS_COMMON_LOGGING_H
 
+#include <string>
+#include <string_view>
+
 namespace rats {
 namespace common {
+
+// The process-wide log. librats writes to the same one (degitx::log) but installs
+// no output of its own, so without these calls neither its records nor ours go
+// anywhere. No librats type crosses this header.
+
+enum class LogLevel { Debug, Info, Warning, Error };
+
+// Write records to stdout. Call once, before anything logs.
+void installConsoleLog();
+
+// Also write records to the file at `path` (UTF-8, its directory must exist),
+// rotating away what an earlier run left there. Replaces a file opened before.
+// Returns false, with the reason in the log, when it cannot be opened.
+bool openLogFile(const std::string& path);
+
+// Drop records below `level`, ours and those of librats.
+void setLogLevel(LogLevel level);
+
+// `message` is UTF-8.
+void writeLog(LogLevel level, std::string_view message);
 
 // How much disk the log is allowed to occupy in total, in megabytes: the active
 // rats-search.log plus every rotated archive next to it. This is the number the
@@ -20,7 +43,7 @@ inline constexpr int kMaxLogMaxSizeMb = 10000;
 inline constexpr int kLogRetentionCount = 4;
 
 // Split totalMb across the active log and its archives and push the result into
-// the librats logger. Called once at startup with the default (config is not
+// the log file. Called once at startup with the default (config is not
 // readable yet) and again from Application::applyConfig() with the stored
 // logMaxSizeMb, so changing the setting takes effect without a restart.
 // totalMb is clamped to [kMinLogMaxSizeMb, kMaxLogMaxSizeMb].

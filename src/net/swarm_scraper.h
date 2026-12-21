@@ -5,9 +5,8 @@
 
 #include <QObject>
 #include <QString>
-#include <QThreadPool>
 
-#include <atomic>
+#include <memory>
 
 namespace rats::net {
 
@@ -19,7 +18,7 @@ namespace rats::net {
 // never touches the database. A higher-level service listens for scraped() and
 // persists the values.
 //
-// The blocking announces run on a private thread pool; which hashes run, wait or
+// The announces run as tasks on a private event loop; which hashes run, wait or
 // are skipped is decided by a ScrapeQueue (concurrency cap, interactive priority,
 // bounded backlog, per-hash cooldown). Lives on one thread: call it from there.
 class SwarmScraper : public QObject {
@@ -36,13 +35,14 @@ public:
     // invalid, or the scraper is stopping.
     bool requestScrape(const QString& infoHash, ScrapePriority priority = ScrapePriority::Background);
 
-    // Stop scraping: reject any further requests, drop the queue, and wait for
-    // in-flight announces to drain so no thread-pool task outlives this object
-    // (its completion callback dereferences `this`). Idempotent; safe to call
-    // from the destructor. Must be called on this object's thread.
+    // Stop scraping: reject any further requests, drop the queue, and cancel the
+    // in-flight announces so none outlives this object (they report back to
+    // `this`). Waits at most for a tracker name the system is still resolving.
+    // Idempotent; safe to call from the destructor. Must be called on this
+    // object's thread.
     void stop();
 
-    static constexpr int kTimeoutMs = 15000; // 15 s per announce
+    static constexpr int kTimeoutMs = 15000; // 15 s per announce, once the name is resolved
     static constexpr int kCooldownSecs = 300; // 5 min after an answered scrape
     static constexpr int kRetrySecs = 60; // after a scrape no tracker answered
     static constexpr int kMaxConcurrent = 5; // concurrent background scrapes
@@ -63,17 +63,17 @@ private:
     void onScrapeFinished(const QString& infoHash, bool success, int seeders, int leechers, int completed);
 
     static constexpr int kInfoHashHexLength = 40; // 20-byte hash as hex
-    static constexpr int kMaxPoolThreads = 16; // announce worker threads
+    static constexpr int kLookupThreads = 4; // resolving tracker names
 
     ScrapeQueue queue_;
 
-    // Dedicated pool for the blocking tracker announces so shutdown can drain it
-    // deterministically (the global pool is shared and not ours to wait on).
-    QThreadPool threadPool_;
+    // The event loop the announces run on, with everything of librats' behind it.
+    // Created by the first scrape, gone after stop().
+    struct Announcer;
+    std::unique_ptr<Announcer> announcer_;
 
-    // Set true by stop(): gates new requests and makes in-flight announce loops
-    // bail early instead of hammering every remaining tracker while shutting down.
-    std::atomic<bool> stopping_ { false };
+    // Set by stop(): no scrape starts after it.
+    bool stopping_ = false;
 };
 
 } // namespace rats::net
