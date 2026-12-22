@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.3.8](https://github.com/DEgITx/rats-search/compare/v2.3.7...v2.3.8) (2026-12-22)
+
+
+### 🐛 Bug Fixes
+
+
+- **rest:** Decode query parameters before type coercion([b43002f](https://github.com/DEgITx/rats-search/commit/b43002fb288ae09cbc8082fdec49584dc8f5a3a2)) by @DEgITx
+
+
+### 📚 Documentation
+
+
+- Update CHANGELOG.md for v2.3.7([fcaf4d7](https://github.com/DEgITx/rats-search/commit/fcaf4d7c296c14d0ad6fb45fc5460b30fe3df8c6)) by @github-actions[bot]
+
+
+### 🔧 Refactor
+
+
+- **p2p:** Migrate to librats 4 APIs([39d7ac3](https://github.com/DEgITx/rats-search/commit/39d7ac386630e5579b1c10b5f3fb1a3889ea4fdf)) by @DEgITx
+
+
+
+
+### 👥 Contributors
+
+
+
+- [@DEgITx](https://github.com/DEgITx) — 2 commits
+
+
+- [@github-actions[bot]](https://github.com/github-actions[bot]) — 1 commit
+
+
 ## [2.3.7](https://github.com/DEgITx/rats-search/compare/v2.3.6...v2.3.7) (2026-11-29)
 
 
