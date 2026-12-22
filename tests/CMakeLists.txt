@@ -43,6 +43,7 @@ add_rats_test(test_database_transfer_resume)
 add_rats_test(test_voting_record)
 add_rats_test(test_scrape_queue)
 add_rats_test(test_logging)
+add_rats_test(test_query_params)
 
 # The single-instance guard lives in src/bootstrap (executable-only, not in
 # ratscore), so its source is compiled straight into the test.
@@ -125,6 +126,7 @@ add_custom_target(check
             test_database_dump
             test_voting_record
             test_logging
+            test_query_params
             test_single_instance
             test_theme
     COMMENT "Running all tests..."

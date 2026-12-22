@@ -2,17 +2,16 @@
 
 #include "common/result.h"
 #include "rest/api_router.h"
+#include "rest/query_params.h"
 
 #include <QDateTime>
 #include <QDebug>
 #include <QHostAddress>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUrl>
-#include <QUrlQuery>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
@@ -27,7 +26,7 @@ namespace {
 struct HttpRequest {
     QString method;
     QString path;
-    QUrlQuery query;
+    QJsonObject params; // from the query string
     QMap<QString, QString> headers; // lower-cased keys
     QByteArray body;
 };
@@ -50,7 +49,7 @@ HttpRequest parseHttpHeader(const QByteArray& header)
         req.method = requestLine[0].toUpper();
         const QUrl url(requestLine[1]);
         req.path = url.path();
-        req.query = QUrlQuery(url.query());
+        req.params = parseQueryParams(url);
     }
 
     for (int i = 1; i < lines.size(); ++i) {
@@ -82,34 +81,6 @@ QByteArray buildHttpResponse(int statusCode, const QString& statusText, const QB
     response.append("\r\n");
     response.append(body);
     return response;
-}
-
-// Coerce a raw query-string value into the most specific JSON type it looks
-// like (object/array, number, bool, otherwise string) — matches the legacy
-// behavior.
-QJsonValue coerceQueryValue(const QString& value)
-{
-    if ((value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']'))) {
-        const QJsonDocument doc = QJsonDocument::fromJson(value.toUtf8());
-        if (!doc.isNull()) {
-            return doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object());
-        }
-    }
-
-    bool ok = false;
-    const int intVal = value.toInt(&ok);
-    if (ok) {
-        return QJsonValue(intVal);
-    }
-
-    if (value.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) {
-        return QJsonValue(true);
-    }
-    if (value.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0) {
-        return QJsonValue(false);
-    }
-
-    return QJsonValue(value);
 }
 
 // Serialize a Result into the legacy response envelope.
@@ -309,12 +280,8 @@ void ApiServer::onHttpReadyRead(QTcpSocket* socket)
 
     const QString method = req.path.mid(5); // strip "/api/"
 
-    // Build params from the query string...
-    QJsonObject params;
-    const auto items = req.query.queryItems();
-    for (const auto& item : items) {
-        params[item.first] = coerceQueryValue(item.second);
-    }
+    // Start from the query string...
+    QJsonObject params = req.params;
     // ...then overlay a JSON object body (POST), which takes precedence.
     if (!req.body.isEmpty()) {
         const QJsonDocument bodyDoc = QJsonDocument::fromJson(req.body);

@@ -42,6 +42,7 @@ Query parameters are automatically parsed:
 - Numbers are converted from strings (`limit=10` -> `10`)
 - Booleans are recognized (`safeSearch=true` -> `true`)
 - JSON objects/arrays are parsed when wrapped in `{}` or `[]`
+- Values are URL-decoded: `%XX` escapes, and `+` as a space (`path=C%3A%2FMy+Files` -> `C:/My Files`). Send a literal plus as `%2B`
 
 **Response format:**
 
