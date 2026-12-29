@@ -26,7 +26,8 @@ void TranslationManager::registerLanguages()
     // translations/.
     languages_
         = { { "en", "English", "🇬🇧" }, { "ru", "Русский", "🇷🇺" }, { "de", "Deutsch", "🇩🇪" }, { "es", "Español", "🇪🇸" },
-              { "fr", "Français", "🇫🇷" }, { "ja", "日本語", "🇯🇵" }, { "zh", "中文", "🇨🇳" }, { "ko", "한국어", "🇰🇷" } };
+              { "fr", "Français", "🇫🇷" }, { "ja", "日本語", "🇯🇵" }, { "zh", "中文", "🇨🇳" }, { "ko", "한국어", "🇰🇷" },
+              { "pt_BR", "Português (Brasil)", "🇧🇷" } };
 }
 
 void TranslationManager::initialize(QCoreApplication* app, const QString& translationsPath)
@@ -60,7 +61,8 @@ bool TranslationManager::hasLanguage(const QString& code) const
 
 QString TranslationManager::systemLanguage()
 {
-    return QLocale::system().name().left(2);
+    const QString locale = QLocale::system().name();
+    return locale == "pt_BR" ? locale : locale.left(2);
 }
 
 bool TranslationManager::setLanguage(const QString& code)
