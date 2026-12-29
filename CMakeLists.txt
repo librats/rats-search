@@ -232,6 +232,7 @@ set(TS_FILES
     translations/ratssearch_ja.ts
     translations/ratssearch_zh.ts
     translations/ratssearch_ko.ts
+    translations/ratssearch_pt_BR.ts
 )
 
 # Generate .qm files from .ts files
